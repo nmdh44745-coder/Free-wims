@@ -1,0 +1,485 @@
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local player = Players.LocalPlayer
+
+-- ============================================================
+-- CONFIG
+-- ============================================================
+local DEFAULT_SPEED = 60
+local MIN_SPEED = 30
+local MAX_SPEED = 60
+local SPEED_STEP = 1
+
+-- ============================================================
+-- STATE
+-- ============================================================
+local speedBoostEnabled = false
+local currentSpeed = DEFAULT_SPEED
+local speedConn = nil
+local _linVel = nil
+local _linVelAtt0 = nil
+local _linVelAtt1 = nil
+local lastMoveDir = Vector3.new(0,0,0)
+
+local MOVE_KEYS = {
+    [Enum.KeyCode.W] = true,
+    [Enum.KeyCode.A] = true,
+    [Enum.KeyCode.S] = true,
+    [Enum.KeyCode.D] = true,
+    [Enum.KeyCode.Up] = true,
+    [Enum.KeyCode.Left] = true,
+    [Enum.KeyCode.Down] = true,
+    [Enum.KeyCode.Right] = true
+}
+
+-- ============================================================
+-- LINEAR VELOCITY (from Flair Hub)
+-- ============================================================
+local function setupLinearVelocity(char)
+    if _linVel then pcall(function() _linVel:Destroy() end); _linVel = nil end
+    if _linVelAtt0 then pcall(function() _linVelAtt0:Destroy() end); _linVelAtt0 = nil end
+    if _linVelAtt1 then pcall(function() _linVelAtt1:Destroy() end); _linVelAtt1 = nil end
+
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    local att0 = Instance.new("Attachment")
+    att0.Name = "SpeedBoostLinVelAtt0"
+    att0.Parent = hrp
+
+    local att1 = Instance.new("Attachment")
+    att1.Name = "SpeedBoostLinVelAtt1"
+    att1.Parent = hrp
+
+    local lv = Instance.new("LinearVelocity")
+    lv.Name = "SpeedBoostLinVel"
+    lv.Attachment0 = att0
+    lv.Attachment1 = att1
+    lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
+    lv.PrimaryTangentAxis = Vector3.new(1, 0, 0)
+    lv.SecondaryTangentAxis = Vector3.new(0, 0, 1)
+    lv.RelativeTo = Enum.ActuatorRelativeTo.World
+    lv.MaxForce = 1e6
+    lv.PlaneVelocity = Vector2.new(0, 0)
+    lv.Parent = hrp
+
+    _linVel = lv
+    _linVelAtt0 = att0
+    _linVelAtt1 = att1
+end
+
+local function setLinVelXZ(x, z)
+    if _linVel and _linVel.Parent then
+        _linVel.PlaneVelocity = Vector2.new(x, z)
+    end
+end
+
+local function clearLinVel()
+    if _linVel and _linVel.Parent then
+        _linVel.PlaneVelocity = Vector2.new(0, 0)
+    end
+end
+
+-- ============================================================
+-- SPEED BOOST CORE
+-- ============================================================
+local function isRagdollState(hum)
+    if not hum then return true end
+    local st = hum:GetState()
+    return hum.PlatformStand or st == Enum.HumanoidStateType.Physics or st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown
+end
+
+local function getActiveSpeed()
+    return speedBoostEnabled and currentSpeed or 16
+end
+
+function startSpeedBoost()
+    if speedConn then return end
+    speedBoostEnabled = true
+    
+    local char = player.Character
+    if char then
+        setupLinearVelocity(char)
+    end
+    
+    speedConn = RunService.RenderStepped:Connect(function()
+        local char = player.Character
+        if not char then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hum or not hrp then return end
+        
+        if isRagdollState(hum) then
+            lastMoveDir = Vector3.new(0,0,0)
+            clearLinVel()
+            return end
+        
+        if not speedBoostEnabled then return end
+        
+        local md = hum.MoveDirection
+        local spd = getActiveSpeed()
+        
+        if md.Magnitude > 0 then
+            lastMoveDir = md
+            setLinVelXZ(md.X * spd, md.Z * spd)
+        else
+            local anyHeld = false
+            for key in pairs(MOVE_KEYS) do
+                if UIS:IsKeyDown(key) then anyHeld = true; break end
+            end
+            if anyHeld and lastMoveDir.Magnitude > 0 then
+                setLinVelXZ(lastMoveDir.X * spd, lastMoveDir.Z * spd)
+            else
+                clearLinVel()
+            end
+        end
+    end)
+    
+    updateButton()
+    print("Speed Boost: ON")
+end
+
+function stopSpeedBoost()
+    speedBoostEnabled = false
+    if speedConn then
+        speedConn:Disconnect()
+        speedConn = nil
+    end
+    clearLinVel()
+    lastMoveDir = Vector3.new(0,0,0)
+    
+    if _linVel then
+        pcall(function() _linVel:Destroy() end)
+        _linVel = nil
+    end
+    if _linVelAtt0 then
+        pcall(function() _linVelAtt0:Destroy() end)
+        _linVelAtt0 = nil
+    end
+    if _linVelAtt1 then
+        pcall(function() _linVelAtt1:Destroy() end)
+        _linVelAtt1 = nil
+    end
+    
+    updateButton()
+    print("Speed Boost: OFF")
+end
+
+function toggleSpeedBoost()
+    if speedBoostEnabled then
+        stopSpeedBoost()
+    else
+        startSpeedBoost()
+    end
+end
+
+-- ============================================================
+-- CREATE GUI
+-- ============================================================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "SpeedBoostGUI"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+-- Try to parent to CoreGui
+local success = pcall(function()
+    screenGui.Parent = game:GetService("CoreGui")
+end)
+if not success then
+    screenGui.Parent = player:WaitForChild("PlayerGui")
+end
+
+-- Main frame
+local main = Instance.new("Frame")
+main.Size = UDim2.new(0, 200, 0, 170)
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.Position = UDim2.new(0.5, 0, 0.5, 0)
+main.BackgroundColor3 = Color3.fromRGB(10, 10, 15)
+main.BackgroundTransparency = 0.35
+main.BorderSizePixel = 0
+main.ClipsDescendants = true
+main.Active = true
+main.Parent = screenGui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+
+-- Background image (same as Flair Hub)
+local bgImage = Instance.new("ImageLabel", main)
+bgImage.Size = UDim2.new(1, 0, 1, 0)
+bgImage.BackgroundTransparency = 1
+bgImage.Image = "rbxassetid://107328909628204"
+bgImage.ScaleType = Enum.ScaleType.Crop
+bgImage.ZIndex = 0
+
+-- Dark overlay
+local overlay = Instance.new("Frame", main)
+overlay.Size = UDim2.new(1, 0, 1, 0)
+overlay.BackgroundColor3 = Color3.fromRGB(8, 8, 14)
+overlay.BackgroundTransparency = 0.65
+overlay.BorderSizePixel = 0
+overlay.ZIndex = 1
+Instance.new("UICorner", overlay).CornerRadius = UDim.new(0, 12)
+
+-- Main frame stroke
+local mainStroke = Instance.new("UIStroke", main)
+mainStroke.Color = Color3.fromRGB(255, 70, 70)
+mainStroke.Thickness = 1.5
+mainStroke.Transparency = 0.2
+mainStroke.ZIndex = 2
+
+-- Title
+local title = Instance.new("TextLabel", main)
+title.Size = UDim2.new(1, 0, 0, 35)
+title.Position = UDim2.new(0, 0, 0, 5)
+title.BackgroundTransparency = 1
+title.Text = "⚡ SPEED BOOST"
+title.TextColor3 = Color3.fromRGB(255, 70, 70)
+title.Font = Enum.Font.GothamBlack
+title.TextSize = 18
+title.TextXAlignment = Enum.TextXAlignment.Center
+title.ZIndex = 3
+
+-- Divider line
+local divider = Instance.new("Frame", main)
+divider.Size = UDim2.new(0.8, 0, 0, 1)
+divider.Position = UDim2.new(0.1, 0, 0, 42)
+divider.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
+divider.BackgroundTransparency = 0.5
+divider.BorderSizePixel = 0
+divider.ZIndex = 3
+
+-- Speed label
+local speedLbl = Instance.new("TextLabel", main)
+speedLbl.Size = UDim2.new(1, 0, 0, 30)
+speedLbl.Position = UDim2.new(0, 0, 0, 48)
+speedLbl.BackgroundTransparency = 1
+speedLbl.Text = "Speed: 60"
+speedLbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+speedLbl.Font = Enum.Font.GothamBold
+speedLbl.TextSize = 16
+speedLbl.TextXAlignment = Enum.TextXAlignment.Center
+speedLbl.ZIndex = 3
+
+-- Speed value display
+local speedValue = Instance.new("TextLabel", main)
+speedValue.Size = UDim2.new(1, 0, 0, 30)
+speedValue.Position = UDim2.new(0, 0, 0, 75)
+speedValue.BackgroundTransparency = 1
+speedValue.Text = tostring(currentSpeed)
+speedValue.TextColor3 = Color3.fromRGB(255, 70, 70)
+speedValue.Font = Enum.Font.GothamBlack
+speedValue.TextSize = 28
+speedValue.TextXAlignment = Enum.TextXAlignment.Center
+speedValue.ZIndex = 3
+
+-- Speed slider
+local sliderBg = Instance.new("Frame", main)
+sliderBg.Size = UDim2.new(0.8, 0, 0, 6)
+sliderBg.Position = UDim2.new(0.1, 0, 0, 112)
+sliderBg.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+sliderBg.BorderSizePixel = 0
+sliderBg.ZIndex = 3
+Instance.new("UICorner", sliderBg).CornerRadius = UDim.new(1, 0)
+
+local sliderFill = Instance.new("Frame", sliderBg)
+sliderFill.Size = UDim2.new((currentSpeed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED), 0, 1, 0)
+sliderFill.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
+sliderFill.BorderSizePixel = 0
+sliderFill.ZIndex = 4
+Instance.new("UICorner", sliderFill).CornerRadius = UDim.new(1, 0)
+
+-- Slider button (draggable)
+local sliderBtn = Instance.new("Frame", main)
+sliderBtn.Size = UDim2.new(0, 18, 0, 18)
+local sliderX = 0.1 + ((currentSpeed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)) * 0.8
+sliderBtn.Position = UDim2.new(sliderX, -9, 0, 106)
+sliderBtn.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
+sliderBtn.BorderSizePixel = 0
+sliderBtn.ZIndex = 5
+Instance.new("UICorner", sliderBtn).CornerRadius = UDim.new(1, 0)
+
+-- Slider glow
+local sliderGlow = Instance.new("Frame", sliderBtn)
+sliderGlow.Size = UDim2.new(2, 0, 2, 0)
+sliderGlow.Position = UDim2.new(-0.5, 0, -0.5, 0)
+sliderGlow.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
+sliderGlow.BackgroundTransparency = 0.5
+sliderGlow.BorderSizePixel = 0
+sliderGlow.ZIndex = 4
+Instance.new("UICorner", sliderGlow).CornerRadius = UDim.new(1, 0)
+
+-- Speed range labels
+local minLbl = Instance.new("TextLabel", main)
+minLbl.Size = UDim2.new(0, 20, 0, 14)
+minLbl.Position = UDim2.new(0.08, 0, 0, 123)
+minLbl.BackgroundTransparency = 1
+minLbl.Text = tostring(MIN_SPEED)
+minLbl.TextColor3 = Color3.fromRGB(150, 150, 150)
+minLbl.Font = Enum.Font.Gotham
+minLbl.TextSize = 10
+minLbl.TextXAlignment = Enum.TextXAlignment.Center
+minLbl.ZIndex = 3
+
+local maxLbl = Instance.new("TextLabel", main)
+maxLbl.Size = UDim2.new(0, 20, 0, 14)
+maxLbl.Position = UDim2.new(0.88, 0, 0, 123)
+maxLbl.BackgroundTransparency = 1
+maxLbl.Text = tostring(MAX_SPEED)
+maxLbl.TextColor3 = Color3.fromRGB(150, 150, 150)
+maxLbl.Font = Enum.Font.Gotham
+maxLbl.TextSize = 10
+maxLbl.TextXAlignment = Enum.TextXAlignment.Center
+maxLbl.ZIndex = 3
+
+-- Toggle button
+local toggleBtn = Instance.new("TextButton", main)
+toggleBtn.Size = UDim2.new(0, 100, 0, 30)
+toggleBtn.Position = UDim2.new(0.5, -50, 1, -38)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Text = "▶ START"
+toggleBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.AutoButtonColor = false
+toggleBtn.ZIndex = 3
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
+
+-- Status indicator dot
+local statusDot = Instance.new("Frame", main)
+statusDot.Size = UDim2.new(0, 8, 0, 8)
+statusDot.Position = UDim2.new(1, -20, 0, 12)
+statusDot.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+statusDot.BorderSizePixel = 0
+statusDot.ZIndex = 3
+Instance.new("UICorner", statusDot).CornerRadius = UDim.new(1, 0)
+
+-- ============================================================
+-- UPDATE UI FUNCTIONS
+-- ============================================================
+function updateSpeedDisplay()
+    speedValue.Text = tostring(currentSpeed)
+    speedLbl.Text = "Speed: " .. tostring(currentSpeed)
+    local percent = (currentSpeed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)
+    sliderFill.Size = UDim2.new(percent, 0, 1, 0)
+    sliderBtn.Position = UDim2.new(0.1 + percent * 0.8, -9, 0, 106)
+end
+
+function updateButton()
+    if speedBoostEnabled then
+        toggleBtn.Text = "⏹ STOP"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
+        statusDot.BackgroundColor3 = Color3.fromRGB(0, 255, 100)
+        TweenService:Create(statusDot, TweenInfo.new(0.3), {
+            BackgroundTransparency = 0,
+            Size = UDim2.new(0, 10, 0, 10)
+        }):Play()
+    else
+        toggleBtn.Text = "▶ START"
+        toggleBtn.BackgroundColor3 = Color3.fromRGB(255, 70, 70)
+        statusDot.BackgroundColor3 = Color3.fromRGB(100, 100, 100)
+        TweenService:Create(statusDot, TweenInfo.new(0.3), {
+            BackgroundTransparency = 0,
+            Size = UDim2.new(0, 8, 0, 8)
+        }):Play()
+    end
+end
+
+-- ============================================================
+-- SLIDER DRAG
+-- ============================================================
+local dragging = false
+
+sliderBtn.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+    end
+end)
+
+sliderBtn.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if not dragging then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    
+    local parentSize = main.AbsoluteSize
+    local mousePos = input.Position
+    local framePos = main.AbsolutePosition
+    
+    local relativeX = (mousePos.X - framePos.X) / parentSize.X
+    relativeX = math.clamp(relativeX, 0.05, 0.95)
+    
+    local newSpeed = MIN_SPEED + (relativeX - 0.05) / 0.9 * (MAX_SPEED - MIN_SPEED)
+    newSpeed = math.floor(newSpeed / SPEED_STEP + 0.5) * SPEED_STEP
+    newSpeed = math.clamp(newSpeed, MIN_SPEED, MAX_SPEED)
+    
+    currentSpeed = newSpeed
+    updateSpeedDisplay()
+end)
+
+-- ============================================================
+-- BUTTON CLICK
+-- ============================================================
+toggleBtn.MouseButton1Click:Connect(toggleSpeedBoost)
+
+-- ============================================================
+-- KEYBIND (toggle with J)
+-- ============================================================
+UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.J then
+        toggleSpeedBoost()
+    end
+end)
+
+-- ============================================================
+-- DRAG GUI
+-- ============================================================
+local guiDrag = {dragging = false, start = nil, startPos = nil}
+
+main.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        guiDrag.dragging = true
+        guiDrag.start = input.Position
+        guiDrag.startPos = main.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                guiDrag.dragging = false
+            end
+        end)
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if guiDrag.dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - guiDrag.start
+        main.Position = UDim2.new(
+            guiDrag.startPos.X.Scale, guiDrag.startPos.X.Offset + delta.X,
+            guiDrag.startPos.Y.Scale, guiDrag.startPos.Y.Offset + delta.Y
+        )
+    end
+end)
+
+-- ============================================================
+-- CHARACTER RESPAWN HANDLER
+-- ============================================================
+player.CharacterAdded:Connect(function(char)
+    task.wait(0.3)
+    if speedBoostEnabled then
+        setupLinearVelocity(char)
+    end
+end)
+
+-- ============================================================
+-- INITIAL STATE
+-- ============================================================
+updateSpeedDisplay()
+updateButton()
+
+print("Speed Boost GUI loaded!")
+print("Press 'J' or click the button to toggle Speed Boost")
